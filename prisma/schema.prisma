@@ -1,0 +1,137 @@
+// This tells Prisma to generate a TypeScript client we can import in our code
+generator client {
+  provider = "prisma-client-js"
+}
+
+// Which database we're using and where to find it
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL") // pulled from .env, never hardcode credentials
+}
+
+// ─────────────────────────────────────────
+// ENUMS — fixed sets of allowed values
+// ─────────────────────────────────────────
+
+enum Role {
+  BUYER
+  SELLER
+  // We keep this as an enum (not a boolean "isSeller") because
+  // real marketplaces often add roles later (ADMIN, MODERATOR).
+  // An enum scales; a boolean doesn't.
+}
+
+enum OrderStatus {
+  PENDING     // order created, payment not yet confirmed
+  PAID        // payment succeeded
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+// ─────────────────────────────────────────
+// USER — every person on the platform
+// ─────────────────────────────────────────
+
+model User {
+  id        String   @id @default(uuid()) // UUID, not auto-increment int — safer to expose in URLs/APIs
+  email     String   @unique
+  password  String   // will store a bcrypt HASH, never plaintext
+  name      String
+  role      Role     @default(BUYER)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt // Prisma auto-updates this on every write
+
+  // A user MAY have one vendor profile, if they're a seller.
+  // This is a one-to-one relation.
+  vendor    Vendor?
+
+  // A user (as buyer) can have many orders.
+  orders    Order[]
+}
+
+// ─────────────────────────────────────────
+// VENDOR — the "seller profile" attached to a User
+// ─────────────────────────────────────────
+// Why separate from User instead of just fields on User?
+// Because vendor-specific data (payout info, store name, Stripe account)
+// doesn't apply to buyers. Keeping it separate avoids a User table full
+// of nullable seller-only columns, and makes the relation explicit.
+
+model Vendor {
+  id                String   @id @default(uuid())
+  storeName         String
+  description       String?
+  stripeAccountId   String?  // set once they complete Stripe Connect onboarding
+  createdAt         DateTime @default(now())
+
+  // Foreign key back to User — @unique makes this a true one-to-one
+  userId            String   @unique
+  user              User     @relation(fields: [userId], references: [id])
+
+  products          Product[]
+}
+
+// ─────────────────────────────────────────
+// PRODUCT — items a vendor sells
+// ─────────────────────────────────────────
+
+model Product {
+  id          String   @id @default(uuid())
+  title       String
+  description String
+  price       Int      // stored in CENTS/paise (smallest currency unit) — avoids float rounding bugs
+  category    String
+  imageUrl    String?  // will hold the S3/Cloudinary URL once we build uploads
+  stock       Int      @default(0)
+  isActive    Boolean  @default(true) // lets a vendor "delist" without deleting (preserves order history)
+  createdAt   DateTime @default(now())
+
+  vendorId    String
+  vendor      Vendor   @relation(fields: [vendorId], references: [id])
+
+  orderItems  OrderItem[]
+
+  // Index for the filtering/search step later — speeds up
+  // WHERE category = ... AND price BETWEEN ...
+  @@index([category])
+  @@index([price])
+}
+
+// ─────────────────────────────────────────
+// ORDER — a purchase event
+// ─────────────────────────────────────────
+// Why is an Order separate from OrderItem?
+// Because ONE order can contain products from MULTIPLE vendors
+// (e.g., buyer checks out with a cake from Vendor A and a chair from Vendor B).
+// Order = the checkout transaction. OrderItem = each line item within it.
+
+model Order {
+  id        String      @id @default(uuid())
+  status    OrderStatus @default(PENDING)
+  total     Int         // sum of all order items, in cents
+  createdAt DateTime    @default(now())
+
+  buyerId   String
+  buyer     User        @relation(fields: [buyerId], references: [id])
+
+  items     OrderItem[]
+}
+
+// ─────────────────────────────────────────
+// ORDER ITEM — one product line within an order
+// ─────────────────────────────────────────
+
+model OrderItem {
+  id         String  @id @default(uuid())
+  quantity   Int
+  priceAtPurchase Int // snapshot of price when bought — if vendor changes
+                       // the price later, past orders must NOT change
+
+  orderId    String
+  order      Order   @relation(fields: [orderId], references: [id])
+
+  productId  String
+  product    Product @relation(fields: [productId], references: [id])
+}

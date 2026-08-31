@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import dotenv from 'dotenv';
+import authRoutes from './routes/auth';
 
 dotenv.config();
 
@@ -14,5 +15,7 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-const PORT = process.env.PORT || 4000;
+app.use('/auth', authRoutes);
+
+const PORT = process.env.PORT || 4010;
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
